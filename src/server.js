@@ -2,9 +2,16 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDispatcher } from "./dispatcher.js";
+import { handleComplaintTicket } from "./handlers/complaints.js";
 import { handleSubscriptionTicket } from "./handlers/subscriptionChanges.js";
 import { createStore } from "./store.js";
 import { createWorldClient, OutageError, redactSecrets } from "./worldClient.js";
+
+async function defaultOnTriagedTicket(ctx) {
+  const complaintResult = await handleComplaintTicket(ctx);
+  if (complaintResult) return complaintResult;
+  return handleSubscriptionTicket(ctx);
+}
 
 function sendJson(res, statusCode, body) {
   const payload = JSON.stringify(body);
@@ -40,7 +47,7 @@ export function createApp(options = {}) {
   const deliver = createDispatcher({
     world,
     store,
-    onTriagedTicket: options.onTriagedTicket ?? handleSubscriptionTicket,
+    onTriagedTicket: options.onTriagedTicket ?? defaultOnTriagedTicket,
   });
 
   const server = http.createServer(async (req, res) => {

@@ -1,6 +1,8 @@
 import { formatSummary, getPreviousIsoWeek } from "./helpers.js";
+import { handleApprovalDecided } from "./handlers/approvals.js";
 import { handlePackingReport } from "./handlers/packingReport.js";
 import { handleTicketCreated } from "./handlers/ticketCreated.js";
+import { parseAmount } from "./worldClient.js";
 
 export const KNOWN_KINDS = new Set([
   "ticket.created",
@@ -84,41 +86,27 @@ export function createDispatcher({ world, store, onTriagedTicket }) {
         onTriagedTicket,
       });
     } else if (kind === "approval.decided") {
-      const approvalId = String(payload?.approval_id ?? "").trim();
-      const decision = String(payload?.decision ?? "").trim();
-      if (!approvalId) {
-        response = {
-          status: "rejected",
-          summary: formatSummary("approval.decided payload is missing approval_id", ["FR-1"]),
-        };
-      } else {
-        store.recordApprovalDecision(approvalId, decision || "unknown", payload?.by, virtualNow, {
-          subject: payload?.subject,
-          amount: Number.isFinite(Number(payload?.amount)) ? Math.trunc(Number(payload.amount)) : 0,
-        });
-        response = {
-          status: "handled",
-          summary: formatSummary(
-            `Recorded approval.decided for ${approvalId} with decision '${decision || "unknown"}'`,
-            ["FR-1", "NFR-1", "NFR-5"]
-          ),
-        };
-      }
+      response = await handleApprovalDecided({
+        payload,
+        virtualNow,
+        world,
+        store,
+      });
     } else if (kind === "refund.settled") {
       const refundId = String(payload?.refund_id ?? "").trim();
       if (!refundId) {
         response = {
           status: "rejected",
-          summary: formatSummary("refund.settled payload is missing refund_id", ["FR-1"]),
+          summary: formatSummary("refund.settled payload is missing refund_id", ["FR-1", "FR-13"]),
         };
       } else {
-        const amount = Number.isFinite(Number(payload?.amount)) ? Math.trunc(Number(payload.amount)) : null;
+        const amount = parseAmount(payload?.amount);
         store.recordRefundSettled(refundId, payload?.order_id ? String(payload.order_id) : null, amount, virtualNow);
         response = {
           status: "handled",
           summary: formatSummary(
-            `Recorded settlement for refund ${refundId} without repeating refunds or notifications`,
-            ["FR-1", "NFR-1", "NFR-5"]
+            `Recorded settlement for refund ${refundId} at ${virtualNow} without repeating refunds or notifications`,
+            ["FR-1", "FR-13", "NFR-1", "NFR-5"]
           ),
         };
       }

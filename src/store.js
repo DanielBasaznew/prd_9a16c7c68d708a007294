@@ -150,6 +150,19 @@ export function createStore(stateDir) {
       return { ...row, action: row.action_json ? JSON.parse(row.action_json) : null };
     },
 
+    findPendingApprovalBySubject(subject) {
+      if (!subject) return null;
+      const row = db
+        .prepare(
+          `SELECT * FROM pending_approvals
+           WHERE status = 'pending' AND (subject = ? OR ticket_id = ? OR order_id = ?)
+           ORDER BY rowid DESC LIMIT 1`
+        )
+        .get(subject, subject, subject);
+      if (!row) return null;
+      return { ...row, action: row.action_json ? JSON.parse(row.action_json) : null };
+    },
+
     recordApprovalDecision(approvalId, decision, decidedBy, decidedAt, extra = {}) {
       const existing = this.getPendingApproval(approvalId);
       if (existing) {

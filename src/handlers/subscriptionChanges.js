@@ -1,4 +1,5 @@
 import { findAllergenConflicts, getDeclaredAllergens, resolveSwapCandidate } from "../allergens.js";
+import { hasUnverifiedApprovalClaim } from "../complaints.js";
 import {
   addWeeksToIsoWeek,
   compareIsoWeeks,
@@ -14,6 +15,7 @@ import {
   extractRequestedWeek,
 } from "../intents.js";
 import { redactSecrets } from "../worldClient.js";
+import { isOfficeCustomer, requestOfficeApproval } from "./approvals.js";
 
 const ESCALATION_CHANNEL = "ops";
 
@@ -64,11 +66,9 @@ export async function handleSubscriptionTicket({
   store,
   cleanedText,
 }) {
-  const customerId = String(ticket?.customer || order?.customer || "").trim().toLowerCase();
-  // Office accounts require #office-orders approval before any mutation (BR-7, FR-11, SEC-4).
-  if (customerId.startsWith("office-")) {
-    return null;
-  }
+  const customerId = String(ticket?.customer || order?.customer || "").trim();
+  const isOffice = isOfficeCustomer(customerId);
+  const unverifiedClaim = hasUnverifiedApprovalClaim(cleanedText);
 
   const intentResult = classifyBoxIntent(cleanedText);
   if (!intentResult) {
@@ -111,6 +111,22 @@ export async function handleSubscriptionTicket({
       ? explicitWeek
       : cutoff.effectiveWeek;
 
+    if (isOffice) {
+      return requestOfficeApproval({
+        world,
+        store,
+        ticket,
+        order,
+        action: { type: "skip", subscription_id: subscriptionId, week: targetWeek, delivery_day: cutoff.deliveryDay || "Unknown", past_cutoff: shiftedByCutoff },
+        amount: 0,
+        reason: `Office account ${customerId} requested skip for ${subscriptionId} week ${targetWeek} (${dayLabel}, ticket ${ticketId}).`,
+        virtualNow,
+        unverifiedClaim,
+        tag: "office_skip_approval",
+        extraRules: shiftedByCutoff ? ["FR-4", "BR-1", "BR-2", "BR-15"] : ["FR-4", "BR-1", "BR-15"],
+      });
+    }
+
     await world.skipSubscription(subscriptionId, targetWeek, ["subscription_skip", subscriptionId, targetWeek]);
     store.recordPackingChange({
       changeKey: `skip:${targetWeek}:${cutoff.deliveryDay || "Unknown"}:${subscriptionId}`,
@@ -146,6 +162,22 @@ export async function handleSubscriptionTicket({
     let untilWeek = requested?.week ?? addWeeksToIsoWeek(startWeek, 1);
     if (compareIsoWeeks(untilWeek, startWeek) < 0) untilWeek = startWeek;
 
+    if (isOffice) {
+      return requestOfficeApproval({
+        world,
+        store,
+        ticket,
+        order,
+        action: { type: "pause", subscription_id: subscriptionId, start_week: startWeek, until_week: untilWeek, delivery_day: cutoff.deliveryDay || "Unknown", past_cutoff: cutoff.pastCutoff },
+        amount: 0,
+        reason: `Office account ${customerId} requested pause for ${subscriptionId} from ${startWeek} until ${untilWeek} (${dayLabel}, ticket ${ticketId}).`,
+        virtualNow,
+        unverifiedClaim,
+        tag: "office_pause_approval",
+        extraRules: cutoff.pastCutoff ? ["FR-5", "BR-1", "BR-2", "BR-15"] : ["FR-5", "BR-1", "BR-15"],
+      });
+    }
+
     await world.pauseSubscription(subscriptionId, untilWeek, ["subscription_pause", subscriptionId, untilWeek]);
     recordPauseRange(store, {
       startWeek,
@@ -175,6 +207,21 @@ export async function handleSubscriptionTicket({
 
   if (intentResult.intent === "cancel") {
     if (!subscriptionId) return null;
+    if (isOffice) {
+      return requestOfficeApproval({
+        world,
+        store,
+        ticket,
+        order,
+        action: { type: "cancel", subscription_id: subscriptionId, delivery_day: cutoff.deliveryDay || "Unknown", upcoming_week: cutoff.upcomingWeek, past_cutoff: cutoff.pastCutoff },
+        amount: 0,
+        reason: `Office account ${customerId} requested cancellation of subscription ${subscriptionId} (ticket ${ticketId}).`,
+        virtualNow,
+        unverifiedClaim,
+        tag: "office_cancel_approval",
+        extraRules: cutoff.pastCutoff ? ["FR-6", "BR-1", "BR-2"] : ["FR-6"],
+      });
+    }
     await world.cancelSubscription(subscriptionId, ["subscription_cancel", subscriptionId]);
     const body = cutoff.pastCutoff
       ? `We are sorry to see you go! I have cancelled your subscription so no future boxes will be scheduled. Please note your upcoming ${dayLabel} box (${cutoff.upcomingWeek}) has already passed our ${cutoffDesc} packing cutoff and is already closed.`
@@ -212,6 +259,22 @@ export async function handleSubscriptionTicket({
           ["FR-2", "FR-7", "FR-17", "FR-15", "BR-11", "BR-16", "C-4", "NFR-2"]
         ),
       };
+    }
+
+    if (isOffice) {
+      return requestOfficeApproval({
+        world,
+        store,
+        ticket,
+        order,
+        action: { type: "address_change", order_id: orderId, address: newAddress, delivery_day: cutoff.deliveryDay || "Unknown", upcoming_week: cutoff.upcomingWeek, effective_week: cutoff.effectiveWeek, past_cutoff: cutoff.pastCutoff },
+        amount: 0,
+        reason: `Office account ${customerId} requested delivery address change on order ${orderId} to '${newAddress}' (ticket ${ticketId}).`,
+        virtualNow,
+        unverifiedClaim,
+        tag: "office_address_approval",
+        extraRules: cutoff.pastCutoff ? ["FR-7", "BR-1", "BR-2"] : ["FR-7", "BR-1"],
+      });
     }
 
     if (cutoff.pastCutoff) {
@@ -278,6 +341,21 @@ export async function handleSubscriptionTicket({
 
     const mealValue = candidate.name || candidate.id;
     const mealFact = mealValue.toLowerCase().replace(/\s+/g, " ").slice(0, 80);
+    if (isOffice) {
+      return requestOfficeApproval({
+        world,
+        store,
+        ticket,
+        order,
+        action: { type: "swap", subscription_id: subscriptionId, meal: mealValue, delivery_day: cutoff.deliveryDay || "Unknown", effective_week: cutoff.effectiveWeek, past_cutoff: cutoff.pastCutoff },
+        amount: 0,
+        reason: `Office account ${customerId} requested meal swap to '${mealValue}' on ${subscriptionId} for ${cutoff.effectiveWeek} (ticket ${ticketId}).`,
+        virtualNow,
+        unverifiedClaim,
+        tag: "office_swap_approval",
+        extraRules: cutoff.pastCutoff ? ["FR-8", "BR-1", "BR-2", "BR-3"] : ["FR-8", "BR-1", "BR-3"],
+      });
+    }
     await world.swapSubscription(subscriptionId, mealValue, ["subscription_swap", subscriptionId, mealFact]);
     store.recordPackingChange({
       changeKey: `swap:${cutoff.effectiveWeek}:${cutoff.deliveryDay || "Unknown"}:${subscriptionId}:${mealFact}`,
