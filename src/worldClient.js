@@ -91,9 +91,13 @@ export function normalizeRecord(raw, wrapperKey, textField = "text") {
     wrapperKey && raw[wrapperKey] && typeof raw[wrapperKey] === "object" && !Array.isArray(raw[wrapperKey])
       ? raw[wrapperKey]
       : null;
-  const merged = nested ? { ...nested, ...raw } : { ...raw };
-  if (nested && wrapperKey in merged) {
-    delete merged[wrapperKey];
+  const merged = nested ? { ...nested } : {};
+  for (const [k, v] of Object.entries(raw)) {
+    if (nested && k === wrapperKey) continue;
+    const isBlankTop = v === undefined || v === null || (typeof v === "string" && v.trim() === "");
+    const hasNestedVal = nested && nested[k] !== undefined && nested[k] !== null && (typeof nested[k] !== "string" || nested[k].trim() !== "");
+    if (isBlankTop && hasNestedVal) continue;
+    merged[k] = v;
   }
   if (textField && nested) {
     const topText = typeof raw[textField] === "string" ? raw[textField].trim() : "";

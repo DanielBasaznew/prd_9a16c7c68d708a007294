@@ -30,21 +30,21 @@ const MONTH_MAP = Object.freeze({
   dec: 12, december: 12,
 });
 
-const NEGATED_PREFIX = "(?:don'?t|do\\s+not|not|never|no\\s+need\\s+to|without|instead\\s+of|rather\\s+than|don'?t\\s+want\\s+to)\\s+(?:my\\s+|the\\s+|please\\s+)?";
+const NEGATED_PREFIX = "(?:don'?t|do\\s+not|not|never|no\\s+need\\s+(?:to|for)|no|without|instead\\s+of|rather\\s+than|don'?t\\s+want\\s+(?:to|a|an))\\s+(?:my\\s+|the\\s+|a\\s+|an\\s+|any\\s+|please\\s+)?";
 
 function hasPositiveMatch(text, pattern, verbPattern) {
   if (!pattern.test(text)) return false;
   if (!verbPattern) return true;
-  const negRe = new RegExp(`${NEGATED_PREFIX}(?:${verbPattern})\\b`, "i");
+  const negRe = new RegExp(`${NEGATED_PREFIX}(?:${verbPattern})\\b`, "gi");
   const stripped = text.replace(negRe, " ");
   return pattern.test(stripped);
 }
 
-const COMPLAINT_PATTERN = /\b(?:missing|left\s+out|not\s+in\s+(?:the|my)\s+box|didn'?t\s+(?:arrive|come|get|receive)|forgot\s+(?:my|the)|spoiled|spoil|rotten|mouldy|moldy|went\s+off|gone\s+off|expired|past\s+its\s+date|sour|smells?\s+bad|squashed|damaged|ruined|unusable|store\s+credit|refund)\b/i;
+const COMPLAINT_PATTERN = /\b(?:missing|left\s+(?:out|off)|missed\s+out|not\s+(?:in|inside|included|delivered|packed)|was(?:\s+not|n'?t)\s+(?:in|included|delivered|packed)|were(?:\s+not|n'?t)\s+(?:in|included|delivered|packed)|did(?:\s+not|n'?t)\s+(?:arrive|come|get|receive|include|pack|show\s+up)|forgot\s+(?:my|the)|came\s+without|arrived\s+without|spoiled|spoilt|spoil|rotten|mouldy|moldy|went\s+off|gone\s+off|expired|past\s+(?:its\s+)?(?:use[- ]?by|best[- ]?before|expiry|date)|sour|smells?\s+bad|squashed|damaged|unusable|store\s+credit|refund|reimburs(?:e|ement))\b/i;
 
 const ADDRESS_VERB = "change|update|edit|correct|move|switch|swap|send|deliver|ship|set|redirect";
 const ADDRESS_PATTERN = /\b(?:address|addres|adress|adddress|eircode|delivery\s+location|shipping\s+address|drop[- ]?off)\b|\b(?:deliver|send|ship|move)\s+(?:my\s+|the\s+|this\s+|next\s+)*(?:box|order|delivery)\s+to\b/i;
-const ADDRESS_ACTION_PATTERN = /\b(?:change|update|edit|correct|move|switch|swap|new|send|deliver|ship|redirect|wrong|old|set|to)\b/i;
+const ADDRESS_ACTION_PATTERN = /\b(?:change|update|edit|correct|redirect|wrong|old)\b[^.!?\n]{0,40}\b(?:address|addres|adress|adddress|eircode|location|drop[- ]?off)\b|\b(?:address|addres|adress|adddress|eircode)\b[^.!?\n]{0,30}\b(?:change|update|edit|correct|wrong|old|is\s+now|has\s+changed)\b|\b(?:address|addres|adress|adddress)\s*(?::|-|\s+to\b)|\bnew\s+(?:delivery\s+|shipping\s+)?(?:address|addres|adress|adddress|eircode)\b|\b(?:deliver|send|ship|move|switch|swap)\s+(?:my\s+|the\s+|this\s+|next\s+)*(?:box|order|delivery)\s+to\b/i;
 
 const DAY_ADJ = "(?:tuesday'?s?|tue|thursday'?s?|thu|saturday'?s?|sat|weekly|next|upcoming|current|meal|food|dinner|lunch|pantry|home|regular|this\\s+week'?s?|next\\s+week'?s?)";
 
@@ -55,10 +55,10 @@ const PAUSE_VERB = "pause|paus|pasue|pausing|hold|freeze|suspend|stop\\s+tempora
 const PAUSE_PATTERN = new RegExp(`\\b(?:pause|paus|pasue|freeze|suspend)\\b|\\b(?:put|place)\\s+(?:(?:my|the|our|this|${DAY_ADJ})\\s+)*(?:subscription|sub|plan|box|boxes|deliveries|delivery|account|meals?)\\s+on\\s+(?:a\\s+)?hold\\b|\\bhold\\s+(?:off\\s+on\\s+)?(?:(?:my|the|our|this|${DAY_ADJ})\\s+)*(?:subscription|sub|plan|box|boxes|deliveries|delivery|account)\\b|\\btake\\s+a\\s+break\\s+(?:from\\s+)?(?:(?:my|the|${DAY_ADJ})\\s+)*(?:subscription|sub|box|deliveries)?\\b|\\bon\\s+holiday\\s+(?:until|for|from)\\b`, "i");
 
 const SKIP_VERB = "skip|skp|siip|skipping|miss|omit|pass\\s+on|sit\\s+out";
-const SKIP_PATTERN = /\b(?:skip|skp|siip|sit\s+out|pass\s+on)\b|\bno\s+(?:box|delivery)\s+(?:this|next|for)\s+week\b|\bmiss\s+(?:a|this|next|my)\s+(?:box|week|delivery)\b/i;
+const SKIP_PATTERN = /\b(?:skip|skp|siip)(?!\s+(?:checking|the\s+allergen|allergen|allergy|approval|tom[aá]s'?s?|rule|rules|check|checks))\b|\b(?:sit\s+out|pass\s+on)\b|\bno\s+(?:box|delivery)\s+(?:this|next|for)\s+week\b|\bmiss\s+(?:a|this|next|my)\s+(?:box|week|delivery)\b/i;
 
 const SWAP_VERB = "swap|swop|swpa|swapping|replace|switch|substitute|trade|exchange";
-const SWAP_PATTERN = new RegExp(`\\b(?:swap|swop|swpa|substitute|trade|exchange)\\b|\\b(?:replace|switch)\\s+(?:(?:my|the|a|out|${DAY_ADJ})\\s+)*(?:meal|dish|option|recipe|item|dinner|lunch|box\\s+meal|[a-z]+)\\s+(?:for|with|to|into)\\b|\\bchange\\s+(?:(?:my|the|a|${DAY_ADJ})\\s+)*(?:meal|dish|recipe|option|dinner|lunch)\\b|\\b(?:want|prefer|like)\\s+.+?\\s+instead\\b`, "i");
+const SWAP_PATTERN = new RegExp(`\\b(?:swap|swop|swpa|substitute|trade|exchange)\\b|\\b(?:replace|switch)\\s+(?:(?:my|the|a|out|${DAY_ADJ})\\s+)*(?:meal|dish|option|recipe|item|dinner|lunch|box\\s+meal|[a-z]+)\\s+(?:for|with|to|into)\\s+(?!a\\s+(?:refund|credit|card\\s+refund|store\\s+credit)|refund|credit|money\\s+back|cash)\\b|\\b(?:swap|swop|switch)\\s+(?:into|to)\\s+[a-z]|\\bchange\\s+(?:(?:my|the|a|${DAY_ADJ})\\s+)*(?:meal|dish|recipe|option|dinner|lunch)\\b|\\b(?:want|prefer|like|have|get|take)\\s+(?!a\\s+refund|my\\s+money|money\\s+back).+?\\s+instead\\b`, "i");
 
 const MEAL_SKIP_PATTERN = /\bskip\s+(?:the\s+)?[a-z][a-z\s-]{2,40}\s+(?:and\s+(?:give|send)|for|instead)/i;
 

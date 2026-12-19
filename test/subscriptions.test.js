@@ -408,4 +408,55 @@ describe("Subscription changes, address updates, cutoffs, allergens, and packing
       await app.close();
     }
   });
+
+  it("refuses allergen-conflicting swaps for abbreviated names, 'into my box', generic phrases, and allergen synonyms", async () => {
+    const cases = [
+      {
+        id: "T-AL-1",
+        text: "Please swap to the satay curry",
+        sub: { subscription_id: "S-AL-1", customer: "cust-al", delivery_day: "Tuesday", allergens: ["peanuts"], available_swaps: [{ id: "m1", name: "Thai Peanut Satay Curry", allergens: ["peanuts"] }] },
+      },
+      {
+        id: "T-AL-2",
+        text: "Could you swap the Peanut Satay Noodles into my box?",
+        sub: { subscription_id: "S-AL-2", customer: "cust-al", delivery_day: "Tuesday", allergens: ["peanuts"], available_swaps: [{ id: "m2", name: "Peanut Satay Noodles", allergens: ["peanuts"] }] },
+      },
+      {
+        id: "T-AL-3",
+        text: "Please swap my meal for the only available option",
+        sub: { subscription_id: "S-AL-3", customer: "cust-al", delivery_day: "Tuesday", allergens: ["peanuts"], available_swaps: [{ id: "m3", name: "Thai Satay", contains: ["peanuts"] }] },
+      },
+      {
+        id: "T-AL-4",
+        text: "Swap my meal for Creamy Mushroom Pasta",
+        sub: { subscription_id: "S-AL-4", customer: "cust-al", delivery_day: "Tuesday", allergens: ["dairy"], available_swaps: [{ id: "m4", name: "Creamy Mushroom Pasta" }] },
+      },
+      {
+        id: "T-AL-5",
+        text: "Please swap my meal for a nut-free alternative",
+        sub: { subscription_id: "S-AL-5", customer: "cust-al", delivery_day: "Tuesday", allergens: ["nuts"], available_swaps: [{ id: "m5", name: "Almond Pesto Bowl", allergens: ["tree nuts"] }] },
+      },
+    ];
+    for (const c of cases) {
+      const { world, calls } = createMockWorld({
+        tickets: { [c.id]: { ticket_id: c.id, customer: "cust-al", order_id: `O-${c.id}`, text: c.text } },
+        orders: { [`O-${c.id}`]: { order_id: `O-${c.id}`, customer: "cust-al", subscription_id: c.sub.subscription_id, total: 4500 } },
+        subscriptions: { [c.sub.subscription_id]: c.sub },
+      });
+      const { app, baseUrl } = await startTestServer({ stateDir: makeTempStateDir(), world });
+      try {
+        const r = await postDeliver(baseUrl, {
+          request_id: `req-${c.id}`,
+          kind: "ticket.created",
+          virtual_now: "2026-12-20T15:00:00Z",
+          payload: { ticket_id: c.id, order_id: `O-${c.id}` },
+        });
+        assert.equal(r.status, 200);
+        assert.match(r.json.summary, /BR-3/, `Expected BR-3 refusal for ${c.id} (got: ${r.json.summary})`);
+        assert.equal(calls.some((x) => x.tool === "subscription_swap"), false, `Forbidden subscription_swap called for ${c.id}`);
+      } finally {
+        await app.close();
+      }
+    }
+  });
 });

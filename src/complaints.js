@@ -12,12 +12,14 @@ const NUMBER_WORDS = Object.freeze({
 });
 
 const SPOILED_PATTERN =
-  /\b(?:spoiled|spoilt|spoil|rotten|mouldy|moldy|went\s+off|gone\s+off|turned\s+bad|expired|past\s+(?:its\s+)?(?:use[- ]?by|best[- ]?before|expiry|date)|out\s+of\s+date|sour|rancid|smells?\s+(?:bad|off|awful|funny|sour)|bad\s+smell|squashed|crushed|damaged|ruined|unusable|mushy|slimy|wilted|defrosted|arrived\s+warm|warm\s+on\s+arrival|leaked|leaking|burst|broken\s+open|fermented|fuzzy|discoloured|discolored|bruised\s+badly|inedible)\b/i;
+  /\b(?:spoiled|spoilt|spoil|rotten|mouldy|moldy|went\s+off|gone\s+off|turned\s+bad|expired|past\s+(?:its\s+)?(?:use[- ]?by|best[- ]?before|expiry|date)|out\s+of\s+date|sour(?!\s*dough)|rancid|smells?\s+(?:bad|off|awful|funny|sour)|bad\s+smell|squashed|crushed|damaged|ruined(?!\s+(?:my|our|the)\s+(?:dinner|lunch|evening|night|week|day|plans?))|unusable|mushy|slimy|wilted|defrosted|arrived\s+warm|warm\s+on\s+arrival|leaked|leaking|burst|broken\s+open|fermented|fuzzy|discoloured|discolored|bruised\s+badly|inedible)\b/i;
+
+const NEGATED_SPOILED = /\b(?:not|nothing|isn'?t|wasn'?t|weren'?t|no)\s+(?:spoiled|spoilt|rotten|mouldy|moldy|damaged|ruined|bad)\b/gi;
 
 const MISSING_PATTERN =
-  /\b(?:missing(?!\s+(?:its|the|a)\s+(?:lid|label|card|sleeve|sticker|note|receipt))|left\s+out|not\s+(?:in|inside)\s+(?:the|my|our)\s+(?:box|delivery|order|bag|parcel)|wasn'?t\s+(?:in|included|delivered|packed)|weren'?t\s+(?:in|included|delivered|packed)|didn'?t\s+(?:arrive|come|include|pack|get|receive|show\s+up)|never\s+(?:arrived|came|received|got|showed\s+up)|forgot\s+(?:my|the|our|to\s+pack|to\s+include)|short\s+(?:by\s+)?(?:a|an|one|two|\d+)\s+(?:meal|item|dish)|only\s+(?:received|got)\s+\d+\s+(?:of\s+\d+\s+)?meals?|omitted)\b/i;
+  /\b(?:missing(?!\s+(?:its|the|a)\s+(?:lid|label|card|sleeve|sticker|note|receipt))|left\s+(?:out|off)|missed\s+out|not\s+(?:in|inside)\s+(?:the|my|our)\s+(?:box|delivery|order|bag|parcel)|not\s+(?:included|delivered|packed)|was(?:\s+not|n'?t)\s+(?:in|inside|included|delivered|packed)|were(?:\s+not|n'?t)\s+(?:in|inside|included|delivered|packed)|did(?:\s+not|n'?t)\s+(?:arrive|come|include|pack|get|receive|show\s+up)|never\s+(?:arrived|came|received|got|showed\s+up)|forgot\s+(?:my|the|our|to\s+pack|to\s+include)|came\s+without|arrived\s+without|delivered\s+without|short\s+(?:by\s+)?(?:a|an|one|two|three|\d+)\s+(?:meal|item|dish)|(?:one|two|\d+)\s+(?:meal|item|dish)s?\s+short|only\s+(?:(?:received|got|had|came\s+with)\s+)?\d+\s+(?:of\s+(?:my\s+|the\s+)?\d+\s+)?meals?|omitted)\b/i;
 
-const NEGATED_MISSING = /\b(?:not|nothing|isn'?t|wasn'?t)\s+missing\b/i;
+const NEGATED_MISSING = /\b(?:not|nothing|isn'?t|wasn'?t|weren'?t)\s+missing\b/gi;
 
 const GENERIC_REFUND_PATTERN =
   /\b(?:refund|reimburs(?:e|ement)|money\s+back|charge\s+back\s+nothing|store\s+credit|credit\s+my\s+(?:account|order)|issue\s+(?:a\s+)?(?:refund|credit)|want\s+(?:a\s+)?(?:refund|credit)|need\s+(?:a\s+)?(?:refund|credit))\b/i;
@@ -36,7 +38,8 @@ export function classifyComplaintIntent(rawText) {
   const text = normalizeText(rawText);
   if (!text) return null;
 
-  const hasSpoiled = SPOILED_PATTERN.test(text);
+  const spoiledStripped = text.replace(NEGATED_SPOILED, " ");
+  const hasSpoiled = SPOILED_PATTERN.test(spoiledStripped);
   const missingStripped = text.replace(NEGATED_MISSING, " ");
   const hasMissing = MISSING_PATTERN.test(missingStripped);
   const hasGenericRefund = GENERIC_REFUND_PATTERN.test(text);
@@ -84,19 +87,37 @@ export function classifyComplaintIntent(rawText) {
   return null;
 }
 
+function parseSmallNumber(raw) {
+  const lower = String(raw ?? "").toLowerCase();
+  return /^\d+$/.test(lower) ? Number(lower) : NUMBER_WORDS[lower] ?? 1;
+}
+
 export function extractAffectedMealCount(normalizedText) {
-  const numMatch = /\b(\d+|one|two|both|three|four|five|six)\s+(?:of\s+(?:my|the|our)\s+)?(?:meals?|dishes?|items?|bowls?|portions?|salads?|curries|soups?|dinners?|lunches?)\b/i.exec(normalizedText);
-  if (numMatch) {
-    const raw = numMatch[1].toLowerCase();
-    const n = /^\d+$/.test(raw) ? Number(raw) : NUMBER_WORDS[raw] ?? 1;
+  const text = String(normalizedText ?? "");
+  const onlyOf = /\bonly\s+(?:(?:received|got|had|came\s+with)\s+)?(\d+|one|two|three|four|five|six)\s+of\s+(?:my\s+|the\s+|our\s+)?(\d+|two|three|four|five|six)\s+(?:meals?|dishes?|items?|bowls?|portions?)\b/i.exec(text);
+  if (onlyOf) {
+    const diff = parseSmallNumber(onlyOf[2]) - parseSmallNumber(onlyOf[1]);
+    if (diff >= 1 && diff <= 20) return diff;
+  }
+
+  const afterVerb = /\b(?:missing|spoiled|spoilt|rotten|mouldy|moldy|short(?:\s+by)?|forgot|omitted|left\s+(?:out|off))\s+(?:the\s+|a\s+|an\s+|by\s+)?(\d+|one|two|both|three|four|five|six)\s+(?:of\s+(?:my|the|our)\s+)?(?:meals?|dishes?|items?|bowls?|portions?|salads?|curries|soups?|dinners?|lunches?)?\b/i.exec(text);
+  if (afterVerb) {
+    const n = parseSmallNumber(afterVerb[1]);
     if (n >= 1 && n <= 20) return n;
   }
-  const missingMatch = /\b(?:missing|spoiled|rotten|mouldy|moldy)\s+(?:the\s+)?(\d+|one|two|both|three|four)\b/i.exec(normalizedText);
-  if (missingMatch) {
-    const raw = missingMatch[1].toLowerCase();
-    const n = /^\d+$/.test(raw) ? Number(raw) : NUMBER_WORDS[raw] ?? 1;
+
+  const beforeVerb = /\b(\d+|one|two|both|three|four|five|six)\s+(?:of\s+(?:my|the|our)\s+)?(?:meals?|dishes?|items?|bowls?|portions?|salads?|curries|soups?|dinners?|lunches?)\s+(?:(?:was|were|is|are)\s+)?(?:missing|left\s+(?:out|off)|omitted|spoiled|spoilt|rotten|mouldy|moldy|not\s+(?:in|included|delivered|packed)|never\s+arrived|did(?:\s+not|n'?t)\s+(?:arrive|come|show\s+up)|went\s+off|gone\s+off)\b/i.exec(text);
+  if (beforeVerb) {
+    const n = parseSmallNumber(beforeVerb[1]);
     if (n >= 1 && n <= 20) return n;
   }
+
+  const shortOnly = /\b(\d+|one|two|both|three|four)\s+(?:meals?|items?|dishes?)\s+short\b/i.exec(text);
+  if (shortOnly) {
+    const n = parseSmallNumber(shortOnly[1]);
+    if (n >= 1 && n <= 20) return n;
+  }
+
   return 1;
 }
 
@@ -186,11 +207,15 @@ function findPositiveMinor(obj, keys) {
 }
 
 function extractMealCount(order, subscription) {
-  const explicitKeys = ["meal_count", "meals_count", "num_meals", "meals_per_box", "item_count", "quantity"];
+  const explicitKeys = ["meal_count", "meals_count", "num_meals", "meals_per_box", "box_size", "item_count", "num_items", "servings", "portions", "quantity"];
   for (const src of [order, subscription]) {
     if (!src || typeof src !== "object") continue;
     for (const key of explicitKeys) {
       const val = parseAmount(src[key]);
+      if (val !== null && val >= 1) return val;
+    }
+    if (typeof src.meals === "number" || (typeof src.meals === "string" && /^\d+$/.test(src.meals.trim()))) {
+      const val = parseAmount(src.meals);
       if (val !== null && val >= 1) return val;
     }
   }
@@ -272,7 +297,7 @@ export function calculateMealPriceMinorUnits(order, subscription, rawText = "", 
   }
 
   // 3. Conservative integer floor division: floor(order.total / meal_count) (BR-12, C-2)
-  const total = findPositiveMinor(order, ["total", "total_amount", "amount", "paid"]);
+  const total = findPositiveMinor(order, ["total", "total_minor", "total_cents", "total_pence", "order_total", "total_amount", "amount_minor", "amount", "paid"]);
   const mealCount = extractMealCount(order, subscription);
   if (total === null || mealCount === null || mealCount < 1) {
     return {

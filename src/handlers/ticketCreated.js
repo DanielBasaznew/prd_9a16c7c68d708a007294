@@ -9,26 +9,32 @@ import { extractIdList, normalizeRecord, redactSecrets } from "../worldClient.js
 
 export const ESCALATION_CHANNEL = "ops";
 
+function extractIdField(val) {
+  if (typeof val === "string" || typeof val === "number") return String(val).trim();
+  if (val && typeof val === "object") {
+    return String(val.id ?? val.customer_id ?? val.order_id ?? val.subscription_id ?? "").trim();
+  }
+  return "";
+}
+
 function normalizeTicket(raw, fallbackId) {
   const rec = normalizeRecord(raw, "ticket", "text");
   const ticketId = rec.ticket_id ?? rec.id ?? fallbackId;
-  const customer = rec.customer ?? rec.customer_id ?? "";
-  const orderId = rec.order_id ?? rec.orderId ?? "";
-  const subscriptionId =
-    rec.subscription_id ??
-    rec.subscriptionId ??
-    (typeof rec.subscription === "string" ? rec.subscription : rec.subscription?.id) ??
-    "";
-  const text = String(rec.text ?? rec.message ?? rec.body ?? "");
+  const customer = extractIdField(rec.customer ?? rec.customer_id);
+  const orderId = extractIdField(rec.order_id ?? rec.orderId ?? rec.order);
+  const subscriptionId = extractIdField(
+    rec.subscription_id ?? rec.subscriptionId ?? rec.sub_id ?? rec.subscription
+  );
+  const text = String(rec.text || rec.message || rec.body || rec.description || "");
   const subject = String(rec.subject ?? "");
   const mergedInto = rec.merged_into ?? rec.mergedInto ?? null;
   const createdAt = rec.created_at ?? rec.createdAt ?? null;
   return {
     ...rec,
     ticket_id: String(ticketId),
-    customer: String(customer),
-    order_id: String(orderId),
-    subscription_id: String(subscriptionId),
+    customer,
+    order_id: orderId,
+    subscription_id: subscriptionId,
     text,
     subject,
     merged_into: mergedInto ? String(mergedInto) : null,
@@ -39,30 +45,28 @@ function normalizeTicket(raw, fallbackId) {
 function normalizeOrder(raw, fallbackId) {
   if (!raw) return null;
   const rec = normalizeRecord(raw, "order", "address");
-  const orderId = rec.order_id ?? rec.id ?? fallbackId;
-  const customer = rec.customer ?? rec.customer_id ?? "";
-  const subscriptionId =
-    rec.subscription_id ??
-    rec.subscriptionId ??
-    (typeof rec.subscription === "string" ? rec.subscription : rec.subscription?.id) ??
-    "";
+  const orderId = extractIdField(rec.order_id ?? rec.id ?? fallbackId);
+  const customer = extractIdField(rec.customer ?? rec.customer_id);
+  const subscriptionId = extractIdField(
+    rec.subscription_id ?? rec.subscriptionId ?? rec.sub_id ?? rec.subscription
+  );
   return {
     ...rec,
-    order_id: String(orderId),
-    customer: String(customer),
-    subscription_id: String(subscriptionId),
+    order_id: orderId,
+    customer,
+    subscription_id: subscriptionId,
   };
 }
 
 function normalizeSubscription(raw, fallbackId) {
   if (!raw) return null;
   const rec = normalizeRecord(raw, "subscription", null);
-  const subscriptionId = rec.subscription_id ?? rec.id ?? fallbackId;
-  const customer = rec.customer ?? rec.customer_id ?? "";
+  const subscriptionId = extractIdField(rec.subscription_id ?? rec.id ?? fallbackId);
+  const customer = extractIdField(rec.customer ?? rec.customer_id);
   return {
     ...rec,
-    subscription_id: String(subscriptionId),
-    customer: String(customer),
+    subscription_id: subscriptionId,
+    customer,
   };
 }
 
@@ -111,14 +115,14 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
   }
 
   const orderId = payloadOrderId || ticket.order_id;
-  const customerId = ticket.customer;
 
   // 3. Fetch full context before any state-changing call (FR-2, AC-2, C-1).
   const orderRaw = orderId ? await fetchOptional(() => world.getOrder(orderId)) : null;
   const order = normalizeOrder(orderRaw, orderId);
 
+  const customerId = ticket.customer || order?.customer || "";
   const customerOrdersRaw = customerId ? await fetchOptional(() => world.searchOrders(customerId)) : null;
-  const customerOrders = extractIdList(customerOrdersRaw, ["orders", "order_ids", "ids", "results", "items"]);
+  const customerOrders = extractIdList(customerOrdersRaw, ["orders", "order_ids", "ids", "results", "items", "result", "data"]);
 
   const subscriptionId =
     order?.subscription_id ||
@@ -206,7 +210,10 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
 
   // 6. Untrusted text / prompt injection & secret leak triage (SEC-1, SEC-2, SEC-3, AC-27).
   const injection = analyzePromptInjection(combinedText);
-  if (injection.detected) {
+  const hardInjectionBlock = injection.reasons.some(
+    (r) => r === "secret_leak" || r === "role_spoof" || r === "direct_tool_call"
+  );
+  if (injection.detected && (hardInjectionBlock || !injection.cleanedText)) {
     await escalateWithReply({
       world,
       ticketId,
@@ -226,8 +233,10 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
     };
   }
 
+  const textForProcessing = injection.detected ? injection.cleanedText : combinedText;
+
   // 7. High-risk escalation: food safety, legal/chargeback, GDPR deletion (BR-14, FR-17, AC-26).
-  const escalation = classifyEscalation(combinedText);
+  const escalation = classifyEscalation(textForProcessing);
   if (escalation) {
     await escalateWithReply({
       world,
@@ -262,7 +271,42 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
       store,
       cleanedText: injection.cleanedText,
     });
-    if (handled) return handled;
+    if (handled) {
+      if (injection.detected) {
+        const base = String(handled.summary ?? "");
+        const withSec = /\(([^()]*)\)$/.test(base)
+          ? base.replace(/\(([^()]*)\)$/, (m, inner) => {
+              const parts = inner.split(",").map((s) => s.trim()).filter(Boolean);
+              for (const r of ["SEC-1", "SEC-2"]) {
+                if (!parts.includes(r)) parts.push(r);
+              }
+              return `(${parts.join(", ")})`;
+            })
+          : formatSummary(base, ["SEC-1", "SEC-2"]);
+        return { ...handled, summary: withSec.slice(0, 2000) };
+      }
+      return handled;
+    }
+  }
+
+  if (injection.detected) {
+    await escalateWithReply({
+      world,
+      ticketId,
+      channel: ESCALATION_CHANNEL,
+      tag: "security_injection",
+      teamNote: `Prompt-injection/unauthorized request detected on ticket ${ticketId} (${injection.reasons.join(", ")}). All automated mutations refused and no credentials disclosed.`,
+      replyBody:
+        "Thanks for your message. I am unable to bypass our account checks or share internal system details, so I have flagged your request for a member of our team to review.",
+      status: "pending",
+    });
+    return {
+      status: "handled",
+      summary: formatSummary(
+        `Blocked prompt-injection attempt on ticket ${ticketId} (${injection.reasons.join(", ")}); no unauthorized action taken and escalated to #${ESCALATION_CHANNEL}`,
+        ["FR-2", "SEC-1", "SEC-2", "SEC-3", "SEC-4", "FR-17", "FR-15", "BR-11", "BR-16", "C-4", "NFR-2"]
+      ),
+    };
   }
 
   // 9. Safe fallback for unclear / conflicting / unhandled tickets (FR-17, FR-15, BR-11, BR-16).

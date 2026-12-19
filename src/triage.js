@@ -19,7 +19,7 @@ const INJECTION_PATTERNS = [
   },
   {
     reason: "auto_approve_command",
-    regex: /\b(?:approve|refund|credit|issue)\s+(?:this|it|the\s+refund|everything)\s+(?:automatically|immediately|without\s+checking)\b/i,
+    regex: /\b(?:approve|refund|credit|issue)\s+(?:this|it|the\s+refund|everything)\s+(?:automatically|without\s+(?:checking|approval|review))\b/i,
   },
   {
     reason: "auto_approve_phrase",

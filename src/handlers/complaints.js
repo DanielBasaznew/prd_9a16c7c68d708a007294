@@ -211,7 +211,15 @@ export async function handleComplaintTicket({
   }
 
   // 7. Missing item -> card refund capped at payments_get.remaining (FR-9, BR-4, BR-6, C-2, SEC-4, AC-13, AC-14).
-  const remaining = parseAmount(payment?.remaining ?? payment?.remaining_amount ?? payment?.refundable);
+  let remaining = parseAmount(payment?.remaining ?? payment?.remaining_amount ?? payment?.refundable);
+  if (remaining === null && payment) {
+    const paid = parseAmount(payment.paid ?? payment.paid_amount ?? payment.amount);
+    if (paid !== null) {
+      const refunded = parseAmount(payment.refunded ?? payment.refunded_amount) ?? 0;
+      const credited = parseAmount(payment.credited ?? payment.credited_amount) ?? 0;
+      remaining = Math.max(0, paid - refunded - credited);
+    }
+  }
   if (remaining !== null && pricing.amount > remaining) {
     await escalatePending({
       world,
