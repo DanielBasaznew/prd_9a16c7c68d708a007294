@@ -1,4 +1,5 @@
 import { formatSummary, getPreviousIsoWeek } from "./helpers.js";
+import { handlePackingReport } from "./handlers/packingReport.js";
 import { handleTicketCreated } from "./handlers/ticketCreated.js";
 
 export const KNOWN_KINDS = new Set([
@@ -122,14 +123,12 @@ export function createDispatcher({ world, store, onTriagedTicket }) {
         };
       }
     } else if (kind === "schedule.packing_report") {
-      const week = payload?.week ? String(payload.week).trim() : getPreviousIsoWeek(virtualNow);
-      response = {
-        status: "handled",
-        summary: formatSummary(
-          `Accepted schedule.packing_report for week ${week}; awaiting report filing handler`,
-          ["FR-1", "NFR-4", "NFR-5"]
-        ),
-      };
+      response = await handlePackingReport({
+        payload,
+        virtualNow,
+        world,
+        store,
+      });
     }
 
     if (eventKey && response.status !== "rejected") {

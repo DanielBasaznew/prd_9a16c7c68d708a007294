@@ -81,7 +81,36 @@ export function getPreviousIsoWeek(virtualNow, timeZone = DEFAULT_TIME_ZONE) {
   return addWeeksToIsoWeek(getIsoWeek(virtualNow, timeZone), -1);
 }
 
-function normalizeDayName(day) {
+export function isValidIsoWeek(isoWeek) {
+  return /^\d{4}-W(0[1-9]|[1-4]\d|5[0-3])$/.test(String(isoWeek ?? "").trim());
+}
+
+export function compareIsoWeeks(a, b) {
+  const ma = /^(\d{4})-W(\d{2})$/.exec(String(a ?? "").trim());
+  const mb = /^(\d{4})-W(\d{2})$/.exec(String(b ?? "").trim());
+  if (!ma || !mb) return 0;
+  const ya = Number(ma[1]);
+  const yb = Number(mb[1]);
+  if (ya !== yb) return ya - yb;
+  return Number(ma[2]) - Number(mb[2]);
+}
+
+export function formatIsoDateUtc(utcDate) {
+  const y = utcDate.getUTCFullYear();
+  const m = String(utcDate.getUTCMonth() + 1).padStart(2, "0");
+  const d = String(utcDate.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
+
+export function getIsoWeekFromDateString(dateStr) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(dateStr ?? "").trim());
+  if (!m) return null;
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  if (Number.isNaN(d.getTime())) return null;
+  return getIsoWeekFromUtcDate(d);
+}
+
+export function normalizeDayName(day) {
   if (typeof day !== "string") return "";
   const lower = day.trim().toLowerCase();
   for (const name of Object.keys(WEEKDAY_INDEX)) {
@@ -100,10 +129,16 @@ function parseCutoffTime(timeStr) {
 
 export function resolveCutoffForDay(deliveryDay, cutoffsData = null) {
   const normDay = normalizeDayName(deliveryDay);
-  const tz = cutoffsData?.tz || cutoffsData?.timezone || DEFAULT_TIME_ZONE;
+  const tz =
+    cutoffsData?.tz ||
+    cutoffsData?.timezone ||
+    cutoffsData?.time_zone ||
+    cutoffsData?.cutoffs?.tz ||
+    cutoffsData?.cutoffs?.timezone ||
+    DEFAULT_TIME_ZONE;
   const fallback = DEFAULT_CUTOFFS[normDay] ?? null;
 
-  const list = cutoffsData?.cutoffs ?? cutoffsData?.days ?? cutoffsData;
+  const list = cutoffsData?.cutoffs ?? cutoffsData?.days ?? cutoffsData?.delivery_days ?? cutoffsData;
   if (list && typeof list === "object" && !Array.isArray(list)) {
     for (const [k, v] of Object.entries(list)) {
       if (normalizeDayName(k) !== normDay) continue;
@@ -111,7 +146,7 @@ export function resolveCutoffForDay(deliveryDay, cutoffsData = null) {
         const m = /([A-Za-z]+)\s+(\d{1,2}:\d{2})/.exec(v);
         if (m) return { ...parseCutoffTime(m[2]), cutoffDay: normalizeDayName(m[1]), tz };
       } else if (v && typeof v === "object") {
-        const cDay = normalizeDayName(v.day ?? v.cutoff_day ?? v.weekday);
+        const cDay = normalizeDayName(v.day ?? v.cutoff_day ?? v.local_day ?? v.weekday);
         const { hour, minute } = parseCutoffTime(v.time ?? v.cutoff_time ?? v.local_time);
         if (cDay) return { cutoffDay: cDay, hour, minute, tz };
       }
@@ -120,12 +155,71 @@ export function resolveCutoffForDay(deliveryDay, cutoffsData = null) {
     for (const entry of list) {
       const eDay = normalizeDayName(entry?.delivery_day ?? entry?.day);
       if (eDay !== normDay) continue;
-      const cDay = normalizeDayName(entry?.cutoff_day ?? entry?.cutoff?.day);
-      const { hour, minute } = parseCutoffTime(entry?.cutoff_time ?? entry?.cutoff?.time ?? entry?.time);
+      const cDay = normalizeDayName(entry?.cutoff_day ?? entry?.local_day ?? entry?.cutoff?.day);
+      const { hour, minute } = parseCutoffTime(entry?.cutoff_time ?? entry?.cutoff?.time ?? entry?.local_time ?? entry?.time);
       if (cDay) return { cutoffDay: cDay, hour, minute, tz };
     }
   }
   return fallback ? { ...fallback, tz } : null;
+}
+
+/**
+ * Evaluates virtual_now (in kitchen/Irish time) against the upcoming delivery day's
+ * packing cutoff and computes the upcoming and effective ISO weeks (BR-1, BR-2, BR-15, NFR-4).
+ */
+export function evaluateCutoff(virtualNow, deliveryDay, cutoffsData = null) {
+  const normDay = normalizeDayName(deliveryDay);
+  const cutoff = resolveCutoffForDay(normDay, cutoffsData);
+  const tz = cutoff?.tz || DEFAULT_TIME_ZONE;
+  const now = toLocalParts(virtualNow, tz);
+  const delIdx = WEEKDAY_INDEX[normDay];
+  if (!delIdx) {
+    const currentWeek = getIsoWeekFromUtcDate(new Date(Date.UTC(now.year, now.month - 1, now.day)));
+    return {
+      deliveryDay: "",
+      timeZone: tz,
+      cutoffDay: null,
+      cutoffTime: null,
+      pastCutoff: false,
+      upcomingWeek: currentWeek,
+      effectiveWeek: currentWeek,
+      followingWeek: addWeeksToIsoWeek(currentWeek, 1),
+      upcomingDate: formatIsoDateUtc(new Date(Date.UTC(now.year, now.month - 1, now.day))),
+    };
+  }
+
+  const daysUntilDelivery = (delIdx - now.weekdayIndex + 7) % 7;
+  const upcomingUtc = new Date(Date.UTC(now.year, now.month - 1, now.day + daysUntilDelivery));
+  const upcomingWeek = getIsoWeekFromUtcDate(upcomingUtc);
+  const followingWeek = addWeeksToIsoWeek(upcomingWeek, 1);
+
+  let pastCutoff = false;
+  if (cutoff) {
+    const cutIdx = WEEKDAY_INDEX[cutoff.cutoffDay];
+    const daysBefore = (delIdx - cutIdx + 7) % 7;
+    if (daysUntilDelivery === 0) pastCutoff = true;
+    else if (daysUntilDelivery > daysBefore) pastCutoff = false;
+    else if (daysUntilDelivery < daysBefore) pastCutoff = true;
+    else {
+      pastCutoff = now.hour * 60 + now.minute >= cutoff.hour * 60 + cutoff.minute;
+    }
+  }
+
+  const cutoffTime = cutoff
+    ? `${String(cutoff.hour).padStart(2, "0")}:${String(cutoff.minute).padStart(2, "0")}`
+    : null;
+
+  return {
+    deliveryDay: normDay,
+    timeZone: tz,
+    cutoffDay: cutoff?.cutoffDay ?? null,
+    cutoffTime,
+    pastCutoff,
+    upcomingWeek,
+    effectiveWeek: pastCutoff ? followingWeek : upcomingWeek,
+    followingWeek,
+    upcomingDate: formatIsoDateUtc(upcomingUtc),
+  };
 }
 
 /**

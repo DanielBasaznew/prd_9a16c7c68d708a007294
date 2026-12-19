@@ -1,6 +1,6 @@
 # #2 Subscription changes, address updates, packing cutoffs, allergen checks, and weekly packing report
 
-- State: open
+- State: closed (by the commit with the trailer "Issue: #2" that changes this line)
 - Order: larkspur-order-1
 - Run: 01a28f4f-1839-7697-81e4-865689f28717
 - Remote: https://github.com/DanielBasaznew/prd_9a16c7c68d708a007294/issues/2

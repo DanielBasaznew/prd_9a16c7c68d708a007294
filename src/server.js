@@ -2,6 +2,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createDispatcher } from "./dispatcher.js";
+import { handleSubscriptionTicket } from "./handlers/subscriptionChanges.js";
 import { createStore } from "./store.js";
 import { createWorldClient, OutageError, redactSecrets } from "./worldClient.js";
 
@@ -39,7 +40,7 @@ export function createApp(options = {}) {
   const deliver = createDispatcher({
     world,
     store,
-    onTriagedTicket: options.onTriagedTicket,
+    onTriagedTicket: options.onTriagedTicket ?? handleSubscriptionTicket,
   });
 
   const server = http.createServer(async (req, res) => {
