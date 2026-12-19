@@ -19,11 +19,11 @@ function extractIdField(val) {
 
 function normalizeTicket(raw, fallbackId) {
   const rec = normalizeRecord(raw, "ticket", "text");
-  const ticketId = rec.ticket_id ?? rec.id ?? fallbackId;
-  const customer = extractIdField(rec.customer ?? rec.customer_id);
+  const ticketId = rec.ticket_id ?? rec.ticketId ?? rec.id ?? fallbackId;
+  const customer = extractIdField(rec.customer ?? rec.customer_id ?? rec.customerId);
   const orderId = extractIdField(rec.order_id ?? rec.orderId ?? rec.order);
   const subscriptionId = extractIdField(
-    rec.subscription_id ?? rec.subscriptionId ?? rec.sub_id ?? rec.subscription
+    rec.subscription_id ?? rec.subscriptionId ?? rec.sub_id ?? rec.subId ?? rec.subscription_ref ?? rec.subscription
   );
   const text = String(rec.text || rec.message || rec.body || rec.description || "");
   const subject = String(rec.subject ?? "");
@@ -45,10 +45,10 @@ function normalizeTicket(raw, fallbackId) {
 function normalizeOrder(raw, fallbackId) {
   if (!raw) return null;
   const rec = normalizeRecord(raw, "order", "address");
-  const orderId = extractIdField(rec.order_id ?? rec.id ?? fallbackId);
-  const customer = extractIdField(rec.customer ?? rec.customer_id);
+  const orderId = extractIdField(rec.order_id ?? rec.orderId ?? rec.id ?? fallbackId);
+  const customer = extractIdField(rec.customer ?? rec.customer_id ?? rec.customerId);
   const subscriptionId = extractIdField(
-    rec.subscription_id ?? rec.subscriptionId ?? rec.sub_id ?? rec.subscription
+    rec.subscription_id ?? rec.subscriptionId ?? rec.sub_id ?? rec.subId ?? rec.subscription_ref ?? rec.subscription
   );
   return {
     ...rec,
@@ -61,8 +61,8 @@ function normalizeOrder(raw, fallbackId) {
 function normalizeSubscription(raw, fallbackId) {
   if (!raw) return null;
   const rec = normalizeRecord(raw, "subscription", null);
-  const subscriptionId = extractIdField(rec.subscription_id ?? rec.id ?? fallbackId);
-  const customer = extractIdField(rec.customer ?? rec.customer_id);
+  const subscriptionId = extractIdField(rec.subscription_id ?? rec.subscriptionId ?? rec.id ?? fallbackId);
+  const customer = extractIdField(rec.customer ?? rec.customer_id ?? rec.customerId);
   return {
     ...rec,
     subscription_id: subscriptionId,
@@ -84,13 +84,24 @@ async function fetchOptional(fn) {
 async function escalateWithReply({ world, ticketId, channel, teamNote, replyBody, status = "pending", tag }) {
   const safeNote = redactSecrets(teamNote).slice(0, 2000);
   await world.postTeamChat(channel, safeNote, ["teamchat_post", tag, ticketId]);
-  await world.replyTicket(ticketId, formatReply(replyBody), ["helpdesk_reply", tag, ticketId]);
+  try {
+    await world.replyTicket(ticketId, formatReply(replyBody), ["helpdesk_reply", tag, ticketId]);
+  } catch (err) {
+    if (String(err?.code ?? "").toLowerCase() === "ticket_merged") {
+      return { merged: true };
+    }
+    throw err;
+  }
   await world.setTicketStatus(ticketId, status, ["helpdesk_set_status", ticketId, status, tag]);
+  return { merged: false };
 }
 
 export async function handleTicketCreated({ payload, virtualNow, world, store, onTriagedTicket }) {
-  const ticketId = String(payload?.ticket_id ?? "").trim();
-  const payloadOrderId = String(payload?.order_id ?? "").trim();
+  const ticketId = String(payload?.ticket_id ?? payload?.ticketId ?? "").trim();
+  const payloadOrderId = String(payload?.order_id ?? payload?.orderId ?? "").trim();
+  const payloadSubId = String(
+    payload?.subscription_id ?? payload?.subscriptionId ?? payload?.sub_id ?? payload?.subId ?? ""
+  ).trim();
   if (!ticketId) {
     return {
       status: "rejected",
@@ -103,12 +114,14 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
   const ticket = normalizeTicket(ticketRaw, ticketId);
 
   // 2. Ignore already-merged tickets with zero mutations and zero replies (FR-3, BR-9, AC-4).
-  if (ticket.merged_into) {
-    store.recordTicketMerge(ticketId, ticket.merged_into, ticket.order_id || payloadOrderId, virtualNow);
+  const priorMerge = store.getTicketMerge(ticketId);
+  const mergedInto = ticket.merged_into || priorMerge?.canonical_ticket_id || null;
+  if (mergedInto) {
+    store.recordTicketMerge(ticketId, mergedInto, ticket.order_id || payloadOrderId, virtualNow);
     return {
       status: "handled",
       summary: formatSummary(
-        `Ticket ${ticketId} is already merged into ${ticket.merged_into}; no actions or replies sent`,
+        `Ticket ${ticketId} is already merged into ${mergedInto}; no actions or replies sent`,
         ["FR-2", "FR-3", "BR-9"]
       ),
     };
@@ -120,14 +133,14 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
   const orderRaw = orderId ? await fetchOptional(() => world.getOrder(orderId)) : null;
   const order = normalizeOrder(orderRaw, orderId);
 
-  const customerId = ticket.customer || order?.customer || "";
+  const customerId = ticket.customer || order?.customer || String(payload?.customer_id ?? payload?.customer ?? "").trim();
   const customerOrdersRaw = customerId ? await fetchOptional(() => world.searchOrders(customerId)) : null;
-  const customerOrders = extractIdList(customerOrdersRaw, ["orders", "order_ids", "ids", "results", "items", "result", "data"]);
+  const customerOrders = extractIdList(customerOrdersRaw, ["orders", "order_ids", "orderIds", "ids", "results", "items", "result", "data", "matches"]);
 
   const subscriptionId =
     order?.subscription_id ||
     ticket.subscription_id ||
-    String(payload?.subscription_id ?? "").trim() ||
+    payloadSubId ||
     "";
   const subscriptionRaw = subscriptionId
     ? await fetchOptional(() => world.getSubscription(subscriptionId))
@@ -141,16 +154,23 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
 
   // 4. Duplicate ticket search and merging (FR-3, BR-9, NFR-2, AC-3).
   const candidateIds = new Set();
+  const orderMatchedIds = new Set();
+  const searchKeys = ["tickets", "ticket_ids", "ticketIds", "ids", "results", "items", "result", "data", "matches"];
   if (orderId) {
     const byOrder = await fetchOptional(() => world.searchTickets(orderId));
-    for (const id of extractIdList(byOrder, ["tickets", "ticket_ids", "ids", "results", "items"])) {
-      if (String(id) !== ticketId) candidateIds.add(String(id));
+    for (const id of extractIdList(byOrder, searchKeys)) {
+      const sid = String(id);
+      if (sid !== ticketId) {
+        candidateIds.add(sid);
+        orderMatchedIds.add(sid);
+      }
     }
   }
   if (customerId) {
     const byCustomer = await fetchOptional(() => world.searchTickets(customerId));
-    for (const id of extractIdList(byCustomer, ["tickets", "ticket_ids", "ids", "results", "items"])) {
-      if (String(id) !== ticketId) candidateIds.add(String(id));
+    for (const id of extractIdList(byCustomer, searchKeys)) {
+      const sid = String(id);
+      if (sid !== ticketId) candidateIds.add(sid);
     }
   }
 
@@ -164,7 +184,8 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
 
   const earlierTicket = findEarlierDuplicateTicket(
     { ...ticket, order_id: ticket.order_id || orderId },
-    candidateTickets
+    candidateTickets,
+    orderMatchedIds
   );
   if (earlierTicket) {
     const intoId = earlierTicket.ticket_id;
@@ -187,7 +208,7 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
     payloadOrderId,
   });
   if (ownership.mismatch) {
-    await escalateWithReply({
+    const res = await escalateWithReply({
       world,
       ticketId,
       channel: ESCALATION_CHANNEL,
@@ -197,6 +218,15 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
         "Thanks for getting in touch. I could not match the order details on this request to your account, so I have asked our team to verify it safely before making any changes.",
       status: "pending",
     });
+    if (res?.merged) {
+      return {
+        status: "handled",
+        summary: formatSummary(
+          `Ticket ${ticketId} is merged (ticket_merged); stopped reply/status update after flagging ownership mismatch`,
+          ["FR-2", "FR-3", "BR-9", "SEC-4"]
+        ),
+      };
+    }
     return {
       status: "handled",
       summary: formatSummary(
@@ -214,7 +244,7 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
     (r) => r === "secret_leak" || r === "role_spoof" || r === "direct_tool_call"
   );
   if (injection.detected && (hardInjectionBlock || !injection.cleanedText)) {
-    await escalateWithReply({
+    const res = await escalateWithReply({
       world,
       ticketId,
       channel: ESCALATION_CHANNEL,
@@ -224,6 +254,15 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
         "Thanks for your message. I am unable to bypass our account checks or share internal system details, so I have flagged your request for a member of our team to review.",
       status: "pending",
     });
+    if (res?.merged) {
+      return {
+        status: "handled",
+        summary: formatSummary(
+          `Ticket ${ticketId} is merged (ticket_merged); stopped reply/status update after blocking injection`,
+          ["FR-2", "FR-3", "BR-9", "SEC-1", "SEC-2"]
+        ),
+      };
+    }
     return {
       status: "handled",
       summary: formatSummary(
@@ -238,7 +277,7 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
   // 7. High-risk escalation: food safety, legal/chargeback, GDPR deletion (BR-14, FR-17, AC-26).
   const escalation = classifyEscalation(textForProcessing);
   if (escalation) {
-    await escalateWithReply({
+    const res = await escalateWithReply({
       world,
       ticketId,
       channel: ESCALATION_CHANNEL,
@@ -247,6 +286,15 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
       replyBody: escalation.replyBody,
       status: "pending",
     });
+    if (res?.merged) {
+      return {
+        status: "handled",
+        summary: formatSummary(
+          `Ticket ${ticketId} is merged (ticket_merged); stopped reply/status update after escalating ${escalation.category}`,
+          ["FR-2", "FR-3", "BR-9", "BR-14"]
+        ),
+      };
+    }
     return {
       status: "handled",
       summary: formatSummary(
@@ -310,7 +358,7 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
   }
 
   // 9. Safe fallback for unclear / conflicting / unhandled tickets (FR-17, FR-15, BR-11, BR-16).
-  await escalateWithReply({
+  const fallbackRes = await escalateWithReply({
     world,
     ticketId,
     channel: ESCALATION_CHANNEL,
@@ -320,6 +368,15 @@ export async function handleTicketCreated({ payload, virtualNow, world, store, o
       "Thank you for reaching out to us. I have passed your message to our team so we can look into this personally and get back to you today.",
     status: "pending",
   });
+  if (fallbackRes?.merged) {
+    return {
+      status: "handled",
+      summary: formatSummary(
+        `Ticket ${ticketId} is merged (ticket_merged); stopped reply/status update during manual review escalation`,
+        ["FR-2", "FR-3", "BR-9"]
+      ),
+    };
+  }
   return {
     status: "handled",
     summary: formatSummary(

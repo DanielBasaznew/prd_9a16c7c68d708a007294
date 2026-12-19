@@ -40,8 +40,16 @@ export async function executeApprovedAction({ world, store, pending, approvalId,
   if (action.type === "refund") {
     const payRaw = orderId ? await world.getPayment(orderId) : null;
     const payment = payRaw ? normalizeRecord(payRaw, "payment", null) : null;
-    const remaining = parseAmount(payment?.remaining ?? payment?.remaining_amount ?? payment?.refundable);
-    if (amount < 1 || (remaining !== null && amount > remaining)) {
+    let remaining = parseAmount(payment?.remaining ?? payment?.remaining_amount ?? payment?.refundable);
+    if (remaining === null && payment) {
+      const paid = parseAmount(payment.paid ?? payment.paid_amount ?? payment.amount);
+      if (paid !== null) {
+        const refunded = parseAmount(payment.refunded ?? payment.refunded_amount) ?? 0;
+        const credited = parseAmount(payment.credited ?? payment.credited_amount) ?? 0;
+        remaining = Math.max(0, paid - refunded - credited);
+      }
+    }
+    if (amount < 1 || remaining === null || amount > remaining) {
       const note = `Approved refund ${approvalId} for order ${orderId} (${amount} minor units) could not be issued because remaining refundable balance is ${remaining ?? "unknown"} minor units.`;
       await world.postTeamChat(ESCALATION_CHANNEL, redactSecrets(note).slice(0, 2000), ["teamchat_post", "exceeds_remaining", approvalId]);
       return {

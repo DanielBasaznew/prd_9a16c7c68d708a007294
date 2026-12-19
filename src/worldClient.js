@@ -116,16 +116,29 @@ export function parseAmount(value) {
   return null;
 }
 
+function mapIdItem(item) {
+  if (typeof item === "string" || typeof item === "number") return String(item).trim();
+  if (item && typeof item === "object") {
+    const id = item.id ?? item.ticket_id ?? item.ticketId ?? item.order_id ?? item.orderId;
+    return id !== undefined && id !== null ? String(id).trim() : "";
+  }
+  return "";
+}
+
 export function extractIdList(raw, keyCandidates = ["ids", "tickets", "orders", "results", "items"]) {
   if (Array.isArray(raw)) {
-    return raw.map((item) => (typeof item === "string" ? item : item?.id ?? item?.ticket_id ?? item?.order_id)).filter(Boolean);
+    return raw.map(mapIdItem).filter(Boolean);
   }
   if (!raw || typeof raw !== "object") return [];
   for (const key of keyCandidates) {
     if (Array.isArray(raw[key])) {
-      return raw[key]
-        .map((item) => (typeof item === "string" ? item : item?.id ?? item?.ticket_id ?? item?.order_id))
-        .filter(Boolean);
+      return raw[key].map(mapIdItem).filter(Boolean);
+    }
+  }
+  for (const wrapKey of ["result", "data"]) {
+    if (raw[wrapKey] && typeof raw[wrapKey] === "object") {
+      const nested = extractIdList(raw[wrapKey], keyCandidates);
+      if (nested.length > 0) return nested;
     }
   }
   return [];

@@ -13,12 +13,18 @@ export const KNOWN_KINDS = new Set([
 
 function deriveEventKey(kind, payload, virtualNow) {
   switch (kind) {
-    case "ticket.created":
-      return payload?.ticket_id ? `ticket:${payload.ticket_id}` : null;
-    case "approval.decided":
-      return payload?.approval_id ? `approval:${payload.approval_id}` : null;
-    case "refund.settled":
-      return payload?.refund_id ? `refund:${payload.refund_id}` : null;
+    case "ticket.created": {
+      const tid = payload?.ticket_id ?? payload?.ticketId;
+      return tid ? `ticket:${tid}` : null;
+    }
+    case "approval.decided": {
+      const aid = payload?.approval_id ?? payload?.approvalId;
+      return aid ? `approval:${aid}` : null;
+    }
+    case "refund.settled": {
+      const rid = payload?.refund_id ?? payload?.refundId;
+      return rid ? `refund:${rid}` : null;
+    }
     case "schedule.packing_report": {
       const week = payload?.week ? String(payload.week).trim() : getPreviousIsoWeek(virtualNow);
       return `report:${week}`;

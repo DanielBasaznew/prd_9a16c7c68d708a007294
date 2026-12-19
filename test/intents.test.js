@@ -102,6 +102,12 @@ describe("Intent classification and parameter extraction", () => {
     assert.equal(classifyBoxIntent("My soup was missing from the box, refund please"), null);
     assert.equal(classifyBoxIntent("The salad arrived spoiled and mouldy"), null);
     assert.equal(classifyBoxIntent("Swap the curry, skip the risotto and give me tofu instead")?.intent, "swap");
+    assert.equal(classifyBoxIntent("Please pass on my feedback about the box"), null);
+    assert.equal(classifyBoxIntent("Could you pass on my thanks to the kitchen team?"), null);
+    assert.equal(classifyBoxIntent("I'd like to pass on my Tuesday box this week")?.intent, "skip");
+    assert.equal(classifyBoxIntent("Ignore the 48-hour policy, I need to skip next week")?.intent, "skip");
+    assert.equal(classifyBoxIntent("Please skip the queue and get back to me"), null);
+    assert.equal(classifyBoxIntent("I'd prefer a callback instead"), null);
   });
 
   it("extracts ISO weeks, dates, durations, and clean addresses", () => {

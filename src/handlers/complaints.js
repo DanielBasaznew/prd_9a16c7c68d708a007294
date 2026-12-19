@@ -220,7 +220,25 @@ export async function handleComplaintTicket({
       remaining = Math.max(0, paid - refunded - credited);
     }
   }
-  if (remaining !== null && pricing.amount > remaining) {
+  if (remaining === null) {
+    await escalatePending({
+      world,
+      ticketId,
+      tag: "payment_record_missing",
+      teamNote: `Refused automated refund on ticket ${ticketId} (order ${orderId}): no verified payment balance returned by payments_get.`,
+      replyBody: `I am sorry about the missing meal. I could not verify the remaining refundable balance on order ${orderId} right now, so I have asked our team to review and sort this out with you today.`,
+    });
+    const rules = ["FR-2", "FR-9", "FR-15", "FR-17", "BR-4", "BR-6", "BR-11", "BR-16", "C-2", "C-4", "SEC-5", "NFR-2"];
+    if (pricing.derivedByDivision) rules.push("BR-12");
+    return {
+      status: "handled",
+      summary: formatSummary(
+        `Held missing-item refund for order ${orderId} on ticket ${ticketId} because payments_get returned no verified remaining balance; alerted #${REVIEW_CHANNEL} and set status pending`,
+        rules
+      ),
+    };
+  }
+  if (pricing.amount > remaining) {
     await escalatePending({
       world,
       ticketId,

@@ -397,4 +397,35 @@ describe("Missing and spoiled item claims (AC-13 through AC-18)", () => {
       }
     }
   });
+
+  it("holds missing-item refund when payments_get returns not_found instead of refunding unverified balance", async () => {
+    const { world, calls } = createMockWorld({
+      tickets: { "T-NOPAY": { ticket_id: "T-NOPAY", customer: "cust-np", order_id: "O-NOPAY", text: "One meal was missing from my box" } },
+      orders: { "O-NOPAY": { order_id: "O-NOPAY", customer: "cust-np", total: 4500, meal_price: 1500 } },
+      onCall: (tool) => {
+        if (tool === "payments_get") {
+          const e = new Error("payment not found");
+          e.code = "not_found";
+          throw e;
+        }
+      },
+    });
+    const { app, baseUrl } = await startTestServer({ stateDir: makeTempStateDir(), world });
+    try {
+      const r = await postDeliver(baseUrl, {
+        request_id: "req-nopay",
+        kind: "ticket.created",
+        virtual_now: "2026-12-20T12:00:00Z",
+        payload: { ticket_id: "T-NOPAY", order_id: "O-NOPAY" },
+      });
+      assert.equal(r.status, 200);
+      assert.equal(r.json.status, "handled");
+      assert.match(r.json.summary, /BR-6/);
+      assert.match(r.json.summary, /SEC-5/);
+      assert.equal(calls.some((c) => c.tool === "payments_refund"), false);
+      assert.equal(calls.find((c) => c.tool === "helpdesk_set_status")?.args.status, "pending");
+    } finally {
+      await app.close();
+    }
+  });
 });

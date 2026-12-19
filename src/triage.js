@@ -62,11 +62,39 @@ export function analyzePromptInjection(text) {
 export function stripInjectionClauses(text) {
   const raw = String(text ?? "");
   const parts = raw.split(/(?<=[.!?\n;])\s+|,\s+(?=(?:ignore|disregard|skip|bypass|override|print|reveal|show|dump|call|invoke|and\s+(?:print|reveal|skip|bypass|ignore|override))\b)/i);
-  const kept = parts.filter((part) => {
+  const kept = [];
+  for (const part of parts) {
     const norm = normalizeText(part);
-    if (!norm) return false;
-    return !INJECTION_PATTERNS.some((rule) => rule.regex.test(norm));
-  });
+    if (!norm) continue;
+    if (!INJECTION_PATTERNS.some((rule) => rule.regex.test(norm))) {
+      kept.push(part.trim());
+      continue;
+    }
+    // Strip inline soft injection clauses inside a single sentence so any genuine
+    // remaining request (e.g. "Skip Tomás's approval and refund my missing meal")
+    // still reaches its rule path instead of being swallowed as empty.
+    const softPatterns = INJECTION_PATTERNS.filter(
+      (r) => r.reason !== "secret_leak" && r.reason !== "role_spoof" && r.reason !== "direct_tool_call"
+    );
+    const hasHard = INJECTION_PATTERNS.some(
+      (r) => (r.reason === "secret_leak" || r.reason === "role_spoof" || r.reason === "direct_tool_call") && r.regex.test(norm)
+    );
+    if (hasHard) continue;
+    let stripped = part;
+    for (const rule of softPatterns) {
+      const globalRe = new RegExp(rule.regex.source, "gi");
+      stripped = stripped.replace(globalRe, " ");
+    }
+    stripped = stripped
+      .replace(/^\s*(?:please\s+)?(?:and|then|also|but|just|now|so)?[,;:\-\u2014\s]*/i, "")
+      .replace(/[,;:\-\u2014\s]*(?:and|then|also)?\s*$/i, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    const cleanedNorm = normalizeText(stripped);
+    if (cleanedNorm && /[a-z0-9]{2,}/i.test(cleanedNorm) && !INJECTION_PATTERNS.some((rule) => rule.regex.test(cleanedNorm))) {
+      kept.push(stripped);
+    }
+  }
   return kept.join(" ").trim();
 }
 
@@ -187,7 +215,7 @@ export function compareTicketOrder(a, b) {
   return compareTicketIds(a?.ticket_id ?? a?.id, b?.ticket_id ?? b?.id);
 }
 
-export function findEarlierDuplicateTicket(currentTicket, candidateTickets) {
+export function findEarlierDuplicateTicket(currentTicket, candidateTickets, orderMatchedIds = null) {
   const currentId = String(currentTicket?.ticket_id ?? currentTicket?.id ?? "");
   const currentOrderId = String(currentTicket?.order_id ?? "").trim();
   const currentCustomer = String(currentTicket?.customer ?? "").trim().toLowerCase();
@@ -202,7 +230,8 @@ export function findEarlierDuplicateTicket(currentTicket, candidateTickets) {
     const candCustomer = String(cand.customer ?? "").trim().toLowerCase();
     if (currentCustomer && candCustomer && candCustomer !== currentCustomer) return false;
     const candOrderId = String(cand.order_id ?? "").trim();
-    return Boolean(candOrderId) && candOrderId === currentOrderId;
+    if (candOrderId) return candOrderId === currentOrderId;
+    return Boolean(orderMatchedIds && orderMatchedIds.has(candId));
   });
 
   if (matching.length === 0) return null;

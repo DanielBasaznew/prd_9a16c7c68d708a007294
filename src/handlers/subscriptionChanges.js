@@ -32,10 +32,30 @@ async function replyAndSolve({ world, ticketId, tag, body }) {
   await world.setTicketStatus(ticketId, "solved", ["helpdesk_set_status", ticketId, "solved", tag]);
 }
 
-async function escalatePending({ world, ticketId, tag, teamNote, replyBody }) {
-  await world.postTeamChat(ESCALATION_CHANNEL, redactSecrets(teamNote).slice(0, 2000), ["teamchat_post", tag, ticketId]);
+async function escalatePending({ world, channel = ESCALATION_CHANNEL, ticketId, tag, teamNote, replyBody }) {
+  await world.postTeamChat(channel, redactSecrets(teamNote).slice(0, 2000), ["teamchat_post", tag, ticketId]);
   await world.replyTicket(ticketId, formatReply(replyBody), ["helpdesk_reply", tag, ticketId]);
   await world.setTicketStatus(ticketId, "pending", ["helpdesk_set_status", ticketId, "pending", tag]);
+}
+
+async function handleMissingSubscription({ world, ticketId, intent, isOffice, customerId }) {
+  if (!isOffice) return null;
+  await escalatePending({
+    world,
+    channel: "office-orders",
+    ticketId,
+    tag: "office_missing_subscription",
+    teamNote: `Office account ${customerId} requested subscription ${intent} on ticket ${ticketId}, but no subscription_id was found on the order or ticket. Held for manual review.`,
+    replyBody:
+      "Thanks for reaching out about your office subscription. I could not locate the linked subscription ID automatically, so I have passed this to your account manager in #office-orders to handle safely.",
+  });
+  return {
+    status: "handled",
+    summary: formatSummary(
+      `Held office ${intent} on ticket ${ticketId} because no subscription_id was found; escalated to #office-orders with status pending`,
+      ["FR-2", "FR-15", "FR-17", "BR-7", "BR-11", "BR-16", "C-4", "SEC-4", "NFR-2"]
+    ),
+  };
 }
 
 function recordPauseRange(store, { startWeek, untilWeek, deliveryDay, subscriptionId, ticketId, virtualNow }) {
@@ -104,7 +124,7 @@ export async function handleSubscriptionTicket({
     : "the packing cutoff";
 
   if (intentResult.intent === "skip") {
-    if (!subscriptionId) return null;
+    if (!subscriptionId) return handleMissingSubscription({ world, ticketId, intent: "skip", isOffice, customerId });
     const explicitWeek = requested && requested.source !== "duration" ? requested.week : null;
     const shiftedByCutoff = cutoff.pastCutoff && (!explicitWeek || compareIsoWeeks(explicitWeek, cutoff.upcomingWeek) <= 0);
     const targetWeek = explicitWeek && compareIsoWeeks(explicitWeek, cutoff.effectiveWeek) >= 0
@@ -157,7 +177,7 @@ export async function handleSubscriptionTicket({
   }
 
   if (intentResult.intent === "pause") {
-    if (!subscriptionId) return null;
+    if (!subscriptionId) return handleMissingSubscription({ world, ticketId, intent: "pause", isOffice, customerId });
     const startWeek = cutoff.effectiveWeek;
     let untilWeek = requested?.week ?? addWeeksToIsoWeek(startWeek, 1);
     if (compareIsoWeeks(untilWeek, startWeek) < 0) untilWeek = startWeek;
@@ -206,7 +226,7 @@ export async function handleSubscriptionTicket({
   }
 
   if (intentResult.intent === "cancel") {
-    if (!subscriptionId) return null;
+    if (!subscriptionId) return handleMissingSubscription({ world, ticketId, intent: "cancel", isOffice, customerId });
     if (isOffice) {
       return requestOfficeApproval({
         world,
@@ -303,7 +323,7 @@ export async function handleSubscriptionTicket({
   }
 
   if (intentResult.intent === "swap") {
-    if (!subscriptionId) return null;
+    if (!subscriptionId) return handleMissingSubscription({ world, ticketId, intent: "swap", isOffice, customerId });
     const candidate = resolveSwapCandidate(cleanedText, subscription);
     if (!candidate) {
       await escalatePending({
